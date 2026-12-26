@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FUTURE CLASSROOM 3D · HAND AR CONTROLLER</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,'Noto Sans Thai',sans-serif;background:#071326;color:#eef7ff}
+    *{box-sizing:border-box}body{margin:0;padding:22px;background:radial-gradient(ellipse at 50% 0,#163c62,#071326 65%);min-height:100vh}
+    main{max-width:520px;margin:auto}.panel{background:#0d223b;border:1px solid #28506f;border-radius:18px;padding:18px;box-shadow:0 18px 50px #0006}
+    h1{font-size:20px;margin:0 0 6px;color:#54dce9}.sub{font-size:13px;color:#a9c2d9;line-height:1.6;margin:0 0 16px}
+    video{width:100%;aspect-ratio:4/3;object-fit:cover;transform:scaleX(-1);background:#020a14;border-radius:12px;border:1px solid #2c5977}
+    .status{min-height:48px;padding:10px 12px;margin:12px 0;background:#071a2d;border:1px solid #244663;border-radius:10px;font-size:13px;line-height:1.5;color:#bfe7f0}
+    button{width:100%;padding:12px;border:0;border-radius:10px;background:linear-gradient(110deg,#267bff,#35d5e8);color:#031426;font-weight:800;font-size:14px;cursor:pointer;margin-top:8px}
+    button.secondary{background:#193a58;color:#eaf6ff;border:1px solid #37617e}button:disabled{opacity:.5;cursor:not-allowed}
+    .hint{font-size:11px;color:#91abc4;line-height:1.6;margin-top:14px}.privacy{color:#62e5ae;font-weight:700}
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+</head>
+<body>
+<main>
+  <section class="panel">
+    <h1>🖐️ HAND AR CONTROLLER</h1>
+    <p class="sub">ตัวควบคุมกล้องสำหรับ FUTURE CLASSROOM 3D · เปิดกล้องและประมวลผลมือในหน้านี้ แล้วส่งเฉพาะพิกัดมือกลับไปยังห้องเรียน</p>
+    <video id="camera" autoplay muted playsinline></video>
+    <div class="status" id="status">พร้อมเริ่มต้น · กดปุ่มด้านล่างเพื่ออนุญาตกล้อง</div>
+    <button id="start">เปิดกล้องและเริ่มตรวจจับมือ</button>
+    <button id="stop" class="secondary" disabled>หยุดกล้อง</button>
+    <p class="hint"><span class="privacy">ความเป็นส่วนตัว:</span> ภาพจากกล้องประมวลผลภายในเบราว์เซอร์นี้เท่านั้น ไม่ส่งภาพหรือวิดีโอไปยัง Google Sheets หรือ Apps Script ส่งกลับเฉพาะตำแหน่งปลายนิ้วและสถานะจีบนิ้ว</p>
+  </section>
+</main>
+<script>
+(() => {
+  'use strict';
+  const video=document.getElementById('camera');
+  const statusEl=document.getElementById('status');
+  const startBtn=document.getElementById('start');
+  const stopBtn=document.getElementById('stop');
+  const params=new URLSearchParams(location.hash.slice(1));
+  const token=params.get('token')||'';
+  let stream=null,hands=null,running=false,busy=false,lastSent=0,raf=0;
+
+  function send(message){
+    if(!window.opener||window.opener.closed)return;
+    try{window.opener.postMessage({...message,token},'*');}catch(e){}
+  }
+  function setStatus(message){statusEl.textContent=message;send({type:'HAND_AR_STATUS',message});}
+  function stopCamera(notify=true){
+    running=false;if(raf)cancelAnimationFrame(raf);raf=0;
+    if(stream){stream.getTracks().forEach(track=>track.stop());stream=null;}
+    video.srcObject=null;
+    if(hands){try{hands.close();}catch(e){}hands=null;}
+    startBtn.disabled=false;stopBtn.disabled=true;
+    setStatus('กล้องหยุดทำงานแล้ว');
+    if(notify)send({type:'HAND_AR_STOPPED'});
+  }
+  async function frameLoop(){
+    if(!running||busy)return;
+    if(video.readyState>=2&&hands){
+      busy=true;
+      try{await hands.send({image:video});}catch(e){setStatus('ประมวลผลภาพไม่สำเร็จ: '+e.message);}
+      busy=false;
+    }
+    if(running)raf=requestAnimationFrame(frameLoop);
+  }
+  async function startCamera(){
+    if(!token){setStatus('ไม่พบรหัสเชื่อมต่อ กรุณาปิดหน้าต่างนี้แล้วเปิด Hand AR จากห้องเรียนอีกครั้ง');return;}
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){setStatus('เบราว์เซอร์นี้ไม่รองรับกล้อง หรือหน้าเว็บไม่ได้เปิดผ่าน HTTPS');return;}
+    startBtn.disabled=true;
+    try{
+      setStatus('กำลังขออนุญาตใช้กล้อง…');
+      stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{width:{ideal:640},height:{ideal:480},facingMode:'user'}});
+      video.srcObject=stream;await video.play();
+      if(!window.Hands)throw new Error('โหลด MediaPipe Hands ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต');
+      hands=new window.Hands({locateFile:file=>'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/'+file});
+      hands.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:.68,minTrackingConfidence:.62});
+      hands.onResults(results=>{
+        const landmarks=results&&results.multiHandLandmarks&&results.multiHandLandmarks[0];
+        const now=performance.now();if(now-lastSent<30)return;lastSent=now;
+        if(!landmarks){send({type:'HAND_AR_DATA',detected:false});return;}
+        const index=landmarks[8],thumb=landmarks[4];
+        const pinching=Math.hypot(index.x-thumb.x,index.y-thumb.y)<.055;
+        send({type:'HAND_AR_DATA',detected:true,x:index.x,y:index.y,pinching});
+      });
+      running=true;stopBtn.disabled=false;startBtn.disabled=true;
+      setStatus('กล้องพร้อมใช้งาน · ยกมือให้อยู่ในกรอบ แล้วจีบนิ้วโป้งกับนิ้วชี้เพื่อจับ/ลาก');
+      send({type:'HAND_AR_STATUS',status:'ready',message:'กล้องพร้อมใช้งาน'});
+      raf=requestAnimationFrame(frameLoop);
+    }catch(err){
+      if(stream){stream.getTracks().forEach(track=>track.stop());stream=null;}
+      video.srcObject=null;startBtn.disabled=false;stopBtn.disabled=true;
+      const reason=err&&err.name==='NotAllowedError'?'Chrome ยังไม่อนุญาตกล้องสำหรับเว็บไซต์ Controller นี้ กรุณากดไอคอนด้านซ้าย URL แล้วตั้งค่ากล้องเป็นอนุญาต':(err&&err.message)||'ไม่สามารถเปิดกล้องได้';
+      setStatus(reason);
+    }
+  }
+  startBtn.addEventListener('click',startCamera);
+  stopBtn.addEventListener('click',()=>stopCamera(true));
+  window.addEventListener('message',event=>{
+    if(event.source!==window.opener)return;
+    const d=event.data||{};if(d.token!==token)return;
+    if(d.type==='HAND_AR_STOP')stopCamera(false);
+  });
+  window.addEventListener('beforeunload',()=>stopCamera(false));
+  if(!window.opener){setStatus('ไม่พบหน้าต่างห้องเรียนต้นทาง กรุณาเปิดหน้านี้จากปุ่ม Hand AR ภายใน FUTURE CLASSROOM 3D');startBtn.disabled=true;}
+})();
+</script>
+</body>
+</html>
